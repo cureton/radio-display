@@ -1,0 +1,12 @@
+# Build output
+*.o
+*.d
+display-state/display_app
+display-test/display_test
+
+# Debian package build output
+display-test/debian/.debhelper/
+display-test/debian/debhelper-build-stamp
+display-test/debian/files
+display-test/debian/*.substvars
+display-test/debian/serial-example/
