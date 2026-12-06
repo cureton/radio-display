@@ -72,7 +72,16 @@ HidLink::HidLink(const std::string& device)
 HidLink::~HidLink()
 {
     if (fd_ >= 0) {
+        release();
         close(fd_);
+    }
+}
+
+void HidLink::release() const
+{
+    static const uint8_t out[1 + REPORT_LEN] = {REPORT_ID, 0};
+    if (fd_ >= 0) {
+        (void)!write(fd_, out, sizeof(out));
     }
 }
 

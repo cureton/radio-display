@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <functional>
 #include <mutex>
+#include <csignal>
 
 #include "../display-state/DisplayState.h"
 #include "../display-test/KeypadDecoder.h"
@@ -38,6 +39,7 @@ struct SerialConfig {
     std::string transport = "serial";   // "serial" or "hid"
     std::string hid_device = "auto";
     int hid_poll_ms = 5;
+    int hid_keepalive_ms = 500;
     std::string port;
     int baud_rate;
     int data_bits;
@@ -76,22 +78,40 @@ void sendData(int serialPort, DisplayState& displaystate, int interval_ms) {
 }
 
 
-// HID head link: the board refreshes the head by itself, so send a frame only
-// when the display state has changed (checked every poll_ms).
-void sendFramesHid(HidLink& link, DisplayState& displaystate, int poll_ms) {
+// HID head link: the board refreshes the head by itself, so send a frame when
+// the display state has changed (checked every poll_ms), and resend it every
+// keepalive_ms: after 1.5 s without a frame the board shows dashes.
+void sendFramesHid(HidLink& link, DisplayState& displaystate, int poll_ms,
+                   int keepalive_ms) {
+    using clock = std::chrono::steady_clock;
     std::vector<uint8_t> last;
+    clock::time_point last_sent;
 
     while (true) {
         std::vector<uint8_t> data = snapshot(displaystate);
-        if (data != last) {
+        const clock::time_point now = clock::now();
+        if (data != last ||
+            now - last_sent >= std::chrono::milliseconds(keepalive_ms)) {
             if (!link.sendFrame(data)) {
                 perror("Error writing to head link");
                 break;
             }
             last = std::move(data);
+            last_sent = now;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(poll_ms));
     }
+}
+
+// Ctrl+C / kill: give the display back (dashes at once) instead of leaving
+// the last frame up until the board's timeout.
+static const HidLink* g_hid_link = nullptr;
+
+static void releaseAndExit(int sig) {
+    if (g_hid_link) {
+        g_hid_link->release();      // write(2) only: signal safe
+    }
+    _exit(128 + sig);
 }
 
 void HM48_decoder(uint8_t ptt_dac, uint8_t sw1_dac, uint8_t sw2_dac) 
@@ -216,6 +236,7 @@ SerialConfig loadConfig(const std::string& configFile) {
         const libconfig::Setting& hid = root["hid"];
         hid.lookupValue("device", config.hid_device);
         hid.lookupValue("poll_ms", config.hid_poll_ms);
+        hid.lookupValue("keepalive_ms", config.hid_keepalive_ms);
     }
 
     const libconfig::Setting& serial = root["serial"];
@@ -297,9 +318,13 @@ int main(int argc, char* argv[]) {
         if (cfg.transport == "hid") {
             HidLink link(cfg.hid_device);
             std::cout << "Head link: " << link.path() << '\n';
+            g_hid_link = &link;
+            std::signal(SIGINT, releaseAndExit);
+            std::signal(SIGTERM, releaseAndExit);
 
             std::thread sender(sendFramesHid, std::ref(link),
-                               std::ref(displaystate), cfg.hid_poll_ms);
+                               std::ref(displaystate), cfg.hid_poll_ms,
+                               cfg.hid_keepalive_ms);
             std::thread reader(readData, [&link](uint8_t* buf, size_t n) {
                 return link.read(buf, n);
             });

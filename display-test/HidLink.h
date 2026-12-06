@@ -14,8 +14,10 @@
  *   Output report 2: [2, 42, <42-byte display frame>, zero padding] (64 bytes)
  *   Input report 2:  [2, n, <n raw bytes from the head>, zero padding]
  *
- * The board refreshes the head with the last display frame by itself, so a
- * frame only needs sending when the display changes.
+ * The board refreshes the head with the last display frame by itself, but it
+ * shows dashes if no frame arrives for 1.5 s (the app crashed or hung): send
+ * a frame when the display changes and resend it as a keepalive, every
+ * ~500 ms. A length-0 report (release()) shows the dashes at once.
  */
 class HidLink {
 public:
@@ -34,6 +36,10 @@ public:
 
     // Sends one whole display frame. Returns false on a write error.
     bool sendFrame(const std::vector<uint8_t>& frame);
+
+    // Gives the display back (length-0 report: the board shows dashes).
+    // Only write(2): safe to call from a signal handler.
+    void release() const;
 
     // Like read(2) on a serial port: blocks until bytes from the head
     // arrive, returns how many were copied, or -1 with errno set.
