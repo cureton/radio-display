@@ -7,7 +7,7 @@ LIBS = -lconfig++ -lpthread
 
 # Project files
 TARGET = display_test
-SRCS = display_test.cpp ../display-state/DisplayState.cpp 
+SRCS = display_test.cpp HidLink.cpp ../display-state/DisplayState.cpp 
 OBJS = $(SRCS:.cpp=.o)
 
 # Default target

@@ -13,11 +13,31 @@
 #include <array>
 #include <cerrno>
 #include <stdexcept>
+#include <functional>
+#include <mutex>
 
 #include "../display-state/DisplayState.h"
 #include "../display-test/KeypadDecoder.h"
+#include "HidLink.h"
+
+// The update thread commits new display states while the send thread
+// serializes them: keep the two from overlapping.
+std::mutex displayMutex;
+
+static std::vector<uint8_t> snapshot(const DisplayState& displaystate) {
+    std::lock_guard<std::mutex> lock(displayMutex);
+    return displaystate.serialize();
+}
+
+static void commitLocked(DisplayState& displaystate) {
+    std::lock_guard<std::mutex> lock(displayMutex);
+    displaystate.commit();
+}
 
 struct SerialConfig {
+    std::string transport = "serial";   // "serial" or "hid"
+    std::string hid_device = "auto";
+    int hid_poll_ms = 5;
     std::string port;
     int baud_rate;
     int data_bits;
@@ -40,7 +60,7 @@ void sendData(int serialPort, DisplayState& displaystate, int interval_ms) {
     std::vector<uint8_t> data;
 
     while (true) {
-        data = displaystate.serialize();
+        data = snapshot(displaystate);
         ssize_t written = write(serialPort, data.data(), data.size());
         if (written == -1) {
             perror("Error writing to serial port");
@@ -56,6 +76,24 @@ void sendData(int serialPort, DisplayState& displaystate, int interval_ms) {
 }
 
 
+// HID head link: the board refreshes the head by itself, so send a frame only
+// when the display state has changed (checked every poll_ms).
+void sendFramesHid(HidLink& link, DisplayState& displaystate, int poll_ms) {
+    std::vector<uint8_t> last;
+
+    while (true) {
+        std::vector<uint8_t> data = snapshot(displaystate);
+        if (data != last) {
+            if (!link.sendFrame(data)) {
+                perror("Error writing to head link");
+                break;
+            }
+            last = std::move(data);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(poll_ms));
+    }
+}
+
 void HM48_decoder(uint8_t ptt_dac, uint8_t sw1_dac, uint8_t sw2_dac) 
 {
     std::cout << "MIC PTT and/ork Keypad DAC lines change:" \
@@ -65,7 +103,9 @@ void HM48_decoder(uint8_t ptt_dac, uint8_t sw1_dac, uint8_t sw2_dac)
    return;
 }
 
-void readData(int serialPort) {
+// readBytes behaves like read(2) on the serial port: the serial port itself,
+// or the HID head link's input reports.
+void readData(const std::function<ssize_t(uint8_t*, size_t)>& readBytes) {
     constexpr uint8_t SYNC_BYTE = 0x80;
     constexpr size_t FRAME_SIZE = sizeof(InputFrame);
 
@@ -78,8 +118,7 @@ void readData(int serialPort) {
     bool havePrevFrame = false;
 
     while (true) {
-        ssize_t bytesRead = read(
-            serialPort,
+        ssize_t bytesRead = readBytes(
             currBytes + buffered,
             FRAME_SIZE - buffered
         );
@@ -172,6 +211,13 @@ SerialConfig loadConfig(const std::string& configFile) {
     SerialConfig config;
     const libconfig::Setting& root = cfg.getRoot();
 
+    root.lookupValue("transport", config.transport);
+    if (root.exists("hid")) {
+        const libconfig::Setting& hid = root["hid"];
+        hid.lookupValue("device", config.hid_device);
+        hid.lookupValue("poll_ms", config.hid_poll_ms);
+    }
+
     const libconfig::Setting& serial = root["serial"];
     serial.lookupValue("port", config.port);
     serial.lookupValue("baud_rate", config.baud_rate);
@@ -195,7 +241,7 @@ void updateDisplay(DisplayState& displaystate) {
 
     // Commit changes to the current buffer
     displaystate.setBacklightLevel(5);
-    displaystate.commit();
+    commitLocked(displaystate);
 
     while (true) {
         displaystate.clear();
@@ -233,7 +279,7 @@ void updateDisplay(DisplayState& displaystate) {
                     displaystate.clearBit(ALL_DISPLAY_ELEMENTS[i % ALL_DISPLAY_ELEMENTS_MAX]);
                 }
 
-                displaystate.commit();
+                commitLocked(displaystate);
                 nextTimePoint += std::chrono::milliseconds(100);
                 std::this_thread::sleep_until(nextTimePoint);
             }
@@ -247,6 +293,28 @@ int main(int argc, char* argv[]) {
     DisplayState displaystate;
     try {
         SerialConfig cfg = loadConfig(configFile);
+
+        if (cfg.transport == "hid") {
+            HidLink link(cfg.hid_device);
+            std::cout << "Head link: " << link.path() << '\n';
+
+            std::thread sender(sendFramesHid, std::ref(link),
+                               std::ref(displaystate), cfg.hid_poll_ms);
+            std::thread reader(readData, [&link](uint8_t* buf, size_t n) {
+                return link.read(buf, n);
+            });
+            std::thread update(updateDisplay, std::ref(displaystate));
+
+            sender.join();
+            reader.join();
+            update.join();
+            return 0;
+        }
+        if (cfg.transport != "serial") {
+            std::cerr << "Unknown transport \"" << cfg.transport
+                      << "\" (use \"serial\" or \"hid\")\n";
+            return 1;
+        }
 
         int serialPort = open(cfg.port.c_str(), O_RDWR | O_NOCTTY | O_SYNC);
         if (serialPort == -1) {
@@ -290,7 +358,9 @@ int main(int argc, char* argv[]) {
 
 
         std::thread sender(sendData, serialPort, std::ref(displaystate), cfg.send_interval_ms);
-        std::thread reader(readData, serialPort);
+        std::thread reader(readData, [serialPort](uint8_t* buf, size_t n) {
+            return read(serialPort, buf, n);
+        });
         std::thread update(updateDisplay, std::ref(displaystate));
 
         sender.join();
