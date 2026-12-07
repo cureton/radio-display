@@ -140,7 +140,10 @@ class Display:
             if i in FREQ_DP and _bit(frame, FREQ_DP[i]):
                 text += "."
         self.freq = text
-        self.chan = "".join(MAP["font7"].get(p, "?") for p in self.chan_patterns)
+        # MEMORY_CHANNEL_DIGITS runs left to right; the first digit stands
+        # apart on the LCD ("8 88").
+        d = [MAP["font7"].get(p, "?") for p in self.chan_patterns]
+        self.chan = f"{d[0]} {d[1]}{d[2]}"
 
         b = MAP["bits"]
         self.flags = sorted(
