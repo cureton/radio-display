@@ -15,6 +15,10 @@ radio body (19200 8N1). Used to map what each key does and the Set menu.
 - `body.py learn --hid KEY...` records the real head (on the stm32-radio-head
   adapter) while the keys are pressed in order, and stores their codes in
   `keys.json`.
+- `head_clock.py` shows the local time on the head through the
+  stm32-radio-head-usb adapter: hours and minutes in the big digits with a
+  flashing point, seconds in the channel digits, the S-meter filling across
+  each minute. Ctrl+C releases the display.
 - `MANUAL_NOTES.md`: the Set menu and front-panel notes from the manual.
 
 Safety: every frame sent has PTT (byte 2) released, and PTT keys are refused.
