@@ -10,3 +10,6 @@ display-test/debian/debhelper-build-stamp
 display-test/debian/files
 display-test/debian/*.substvars
 display-test/debian/serial-example/
+body-tools/body.log
+body-tools/learn.log
+body-tools/__pycache__/
